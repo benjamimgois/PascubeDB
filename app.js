@@ -5046,8 +5046,7 @@ function detectGPUBrand(gpuName, opts = {}) {
     if (/\b(llvmpipe|softpipe|swrast|zink|virgl|virtio|virglrenderer)\b/.test(gpu)) return 'llvmpipe';
 
     // NVIDIA
-    if (/\b(nvidia|geforce|quadro|nvk|nvs|tesla|titan)\b/.test(gpu) ||
-        /\b(rtx|gtx|gts)\s*\d/.test(gpu) ||
+    if (/\b(nvidia|geforce|quadro|nvk|nvs|tesla|titan|rtx|gtx|gts)\b/.test(gpu) ||
         /\bgt\s+\d/.test(gpu) ||
         /\bmx\s*\d{3}\b/.test(gpu)) return 'NVIDIA';
 
@@ -5074,13 +5073,13 @@ function detectGPUBrand(gpuName, opts = {}) {
     // ARM ecosystem (Mali, Adreno, PowerVR, Apple silicon, SoCs)
     if (/\b(arm|mali|adreno|qualcomm|rk3588|panfrost|panthor|powervr|imagination|apple|asahi)\b/.test(gpu)) return 'ARM';
 
-    // Non-x86 platforms default to ARM
-    if (arch === 'aarch64') return 'ARM';
-
-    // Fallbacks: kernel driver + Vulkan driver (run before generic "Graphics" fallback)
+    // Fallbacks: kernel driver + Vulkan driver (run before generic "Graphics" and aarch64 fallbacks)
     if (/\bnvrm\b|\bnvidia\b/.test(driver) || /\bnvk\b/.test(vk)) return 'NVIDIA';
     if (/\bradv\b|\bamdvlk\b|\bamdgpu\b/.test(vk) || /\bradv\b|\bamdvlk\b/.test(driver)) return 'AMD';
     if (/\banv\b/.test(vk)) return 'Intel';
+
+    // Non-x86 platforms default to ARM
+    if (arch === 'aarch64') return 'ARM';
 
     // Generic "Graphics" (usually AMD Radeon Graphics without prefix)
     if (/\bgraphics\b/.test(gpu)) return 'AMD';
