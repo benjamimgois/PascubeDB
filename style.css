@@ -4074,10 +4074,19 @@ summary:focus-visible,
 
 .hw-compare-header {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: space-between;
-    gap: 1rem;
+    gap: 0.9rem 1rem;
     flex-wrap: wrap;
+}
+
+.hw-compare-heading {
+    flex: 1 1 260px;
+    min-width: 0;
+}
+
+.hw-compare-subtitle {
+    max-width: 58ch;
 }
 
 .hw-compare-header h2 {
@@ -4225,16 +4234,80 @@ summary:focus-visible,
 /* ── Hardware Performance Estimator ── */
 .hw-mode-toggle {
     display: inline-flex;
+    gap: 2px;
+    padding: 2px;
     background: rgba(255, 255, 255, 0.04);
-    border: 1px solid rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 10px;
+}
+
+.hw-mode-toggle .chart-mode-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    min-height: 40px;
+    padding: 0.45rem 0.9rem;
     border-radius: 8px;
-    overflow: hidden;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+    background: transparent;
+}
+
+.hw-mode-toggle .chart-mode-btn i {
+    width: 15px;
+    height: 15px;
+}
+
+.hw-mode-toggle .chart-mode-btn.active {
+    background: var(--primary);
+    color: var(--on-accent);
+    font-weight: 600;
 }
 
 .hw-mode-panel[hidden],
 .hw-estimator-summary[hidden],
-.hw-estimator-component[hidden] {
+.hw-estimator-component[hidden],
+.hw-run-handoff[hidden],
+.hw-run-filter[hidden] {
     display: none;
+}
+
+#hw-run-panel .hw-compare-selectors {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+}
+
+.hw-run-filter {
+    white-space: nowrap;
+}
+
+.hw-run-handoff {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    width: 100%;
+    padding: 0.5rem 0.75rem;
+    background: rgba(56, 189, 248, 0.06);
+    border: 1px dashed rgba(56, 189, 248, 0.35);
+    border-radius: 10px;
+    color: var(--text-secondary);
+    font-family: var(--font-body);
+    font-size: 0.78rem;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.hw-run-handoff span {
+    color: #7dd3fc;
+    font-weight: 600;
+}
+
+.hw-run-handoff:hover {
+    background: rgba(56, 189, 248, 0.12);
+    border-color: rgba(56, 189, 248, 0.6);
 }
 
 #hw-compare-card.estimator-mode {
@@ -4281,11 +4354,10 @@ summary:focus-visible,
 }
 
 .hw-estimator-hint {
-    font-size: 0.7rem;
+    display: block;
+    margin: 0.35rem 0 0;
+    font-size: 0.72rem;
     color: var(--text-muted);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
 }
 
 .hw-estimator-run {
@@ -4307,12 +4379,6 @@ summary:focus-visible,
 .hw-estimator-run i {
     width: 15px;
     height: 15px;
-}
-
-.hw-estimator-note {
-    margin: 0.6rem 0 0;
-    font-size: 0.74rem;
-    color: var(--text-muted);
 }
 
 .hw-estimator-blocked {
@@ -4493,8 +4559,13 @@ summary:focus-visible,
 
 @media (max-width: 640px) {
     .hw-estimator-form,
-    .hw-estimator-components {
+    .hw-estimator-components,
+    #hw-run-panel .hw-compare-selectors {
         grid-template-columns: 1fr;
+    }
+    .hw-run-filter {
+        width: 100%;
+        justify-content: center;
     }
     .hw-estimator-main {
         font-size: 1.65rem;

@@ -106,20 +106,25 @@
 
         <!-- Leaderboard & Compare Content (Primary Tab) -->
         <div id="tab-leaderboard" class="tab-content active" data-tab="leaderboard" role="tabpanel" aria-labelledby="tab-btn-leaderboard">
-            <section id="hw-compare-card" class="hw-compare-card" aria-label="Compare your hardware">
+            <section id="hw-compare-card" class="hw-compare-card" aria-label="Your hardware">
                 <div class="hw-compare-left">
                     <div class="hw-compare-header">
-                        <h2>Compare Your Hardware</h2>
-                        <div class="hw-mode-toggle" role="group" aria-label="Hardware comparison mode">
-                            <button id="hw-mode-run" type="button" class="chart-mode-btn active" data-mode="run" aria-pressed="true">My run</button>
-                            <button id="hw-mode-estimate" type="button" class="chart-mode-btn" data-mode="estimate" aria-pressed="false">Estimate hardware</button>
+                        <div class="hw-compare-heading">
+                            <h2>Your hardware</h2>
+                            <p id="hw-mode-subtitle" class="hw-compare-subtitle">Pick a CPU and GPU to estimate a score from real community runs.</p>
                         </div>
-                        <button id="my-hw-filter-btn" type="button" class="btn btn-secondary btn-sm" disabled>
-                            <i data-lucide="filter" aria-hidden="true"></i>
-                            <span>Filter table to my runs</span>
-                        </button>
+                        <div class="hw-mode-toggle" role="group" aria-label="Hardware view">
+                            <button id="hw-mode-run" type="button" class="chart-mode-btn" data-mode="run" aria-pressed="false" aria-controls="hw-run-panel my-hw-summary">
+                                <i data-lucide="user-round-search" aria-hidden="true"></i>
+                                <span>My run</span>
+                            </button>
+                            <button id="hw-mode-estimate" type="button" class="chart-mode-btn active" data-mode="estimate" aria-pressed="true" aria-controls="hw-estimate-panel est-summary">
+                                <i data-lucide="sparkles" aria-hidden="true"></i>
+                                <span>Estimate score</span>
+                            </button>
+                        </div>
                     </div>
-                    <div class="hw-mode-panel" data-mode-panel="run">
+                    <div id="hw-run-panel" class="hw-mode-panel" data-mode-panel="run" hidden>
                         <div class="hw-compare-selectors">
                             <div class="hw-autocomplete">
                                 <i data-lucide="user-search" class="filter-icon"></i>
@@ -128,9 +133,13 @@
                                 <button type="button" id="my-run-clear" class="hw-clear-btn" aria-label="Clear user or ID" hidden><i data-lucide="x"></i></button>
                                 <div id="my-run-dropdown" class="hw-dropdown-list" role="listbox" hidden></div>
                             </div>
+                            <button id="my-hw-filter-btn" type="button" class="btn btn-secondary btn-sm hw-run-filter" disabled hidden>
+                                <i data-lucide="filter" aria-hidden="true"></i>
+                                <span>Filter table to my runs</span>
+                            </button>
                         </div>
                     </div>
-                    <div class="hw-mode-panel" data-mode-panel="estimate" hidden>
+                    <div id="hw-estimate-panel" class="hw-mode-panel" data-mode-panel="estimate">
                         <div class="hw-estimator-form">
                             <div class="hw-autocomplete">
                                 <i data-lucide="cpu" class="filter-icon"></i>
@@ -151,18 +160,16 @@
                                 <select id="est-ram-select" disabled aria-describedby="est-ram-hint">
                                     <option value="">Any RAM</option>
                                 </select>
-                                <span id="est-ram-hint" class="hw-estimator-hint">Only affects shared-memory iGPUs</span>
                             </div>
                             <button id="est-run-btn" type="button" class="btn btn-primary hw-estimator-run" disabled>
-                                <i data-lucide="sparkles" aria-hidden="true"></i>
                                 <span>Estimate</span>
                             </button>
                         </div>
-                        <p class="hw-estimator-note">Based on all community runs. Variation from overclock, TDP, drivers and kernel is expected.</p>
+                        <p id="est-ram-hint" class="hw-estimator-hint">Only affects shared-memory iGPUs</p>
                         <p id="est-blocked" class="hw-estimator-blocked" role="status" hidden></p>
                     </div>
                 </div>
-                <div id="my-hw-summary" class="hw-compare-summary hw-mode-panel" data-mode-panel="run">
+                <div id="my-hw-summary" class="hw-compare-summary hw-mode-panel" data-mode-panel="run" hidden>
                     <div class="hw-percentile-item">
                         <span class="hw-pct-label">Main Score</span>
                         <strong id="my-hw-main-pct" class="hw-pct-value">—</strong>
@@ -183,6 +190,9 @@
                         <strong id="my-hw-gpu-pct" class="hw-pct-value">—</strong>
                         <span id="my-hw-gpu-sub" class="hw-pct-sub">—</span>
                     </div>
+                    <button type="button" id="hw-run-handoff" class="hw-run-handoff">
+                        No run yet? <span>Estimate your score →</span>
+                    </button>
                 </div>
                 <div id="est-summary" class="hw-estimator-summary hw-mode-panel" data-mode-panel="estimate" hidden>
                     <div class="hw-estimator-result" aria-live="polite">
@@ -218,7 +228,7 @@
                                 <span id="est-rt-sub" class="hw-pct-sub">—</span>
                             </div>
                         </div>
-                        <p class="hw-estimator-scope">Using all community runs, independent of leaderboard filters.</p>
+                        <p class="hw-estimator-scope">Using all community runs, independent of leaderboard filters. Variation from overclock, TDP, drivers and kernel is expected.</p>
                     </div>
                     <div class="hw-estimator-charts">
                         <div class="hw-estimator-chart">

@@ -2009,6 +2009,7 @@ function renderMyHardwareSummary() {
     const myRun = myHardwareSelection.run;
     const filterBtn = document.getElementById('my-hw-filter-btn');
     if (filterBtn) filterBtn.disabled = !myRun;
+    updateRunPanelActions();
 
     const setMetric = (id, pct, sub) => {
         const pctEl = document.getElementById(`${id}-pct`);
@@ -2076,6 +2077,10 @@ const ESTIMATOR_REFERENCE_TIERS = [
 ];
 const ESTIMATOR_MIN_COMBO_RUNS = 3;
 const ESTIMATOR_MIN_RT_RUNS = 3;
+const ESTIMATOR_MODE_COPY = {
+    run: 'Find your run to see how it ranks across community submissions.',
+    estimate: 'Pick a CPU and GPU to estimate a score from real community runs.'
+};
 
 let estimatorIndex = null;
 let estimatorState = { mode: 'run', cpu: null, gpu: null, ram: '', estimate: null };
@@ -2237,8 +2242,9 @@ function initEstimator() {
     const card = document.getElementById('hw-compare-card');
     if (!card) return;
     card.querySelectorAll('.hw-mode-toggle .chart-mode-btn').forEach(btn => {
-        btn.addEventListener('click', () => setEstimatorMode(btn.dataset.mode));
+        btn.addEventListener('click', () => setEstimatorMode(btn.dataset.mode, true));
     });
+    document.getElementById('hw-run-handoff')?.addEventListener('click', () => setEstimatorMode('estimate', true));
     document.getElementById('est-run-btn')?.addEventListener('click', runEstimator);
     document.getElementById('est-ram-select')?.addEventListener('change', (e) => {
         estimatorState.ram = e.target.value;
@@ -2256,6 +2262,12 @@ function initEstimator() {
     });
     setupEstimatorAutocompletes();
     updateEstimatorControls();
+    setEstimatorMode(resolveInitialEstimatorMode());
+}
+
+function resolveInitialEstimatorMode() {
+    const params = new URLSearchParams(window.location.search);
+    return (params.has('run') || params.has('test') || params.has('user')) ? 'run' : 'estimate';
 }
 
 function setupEstimatorAutocompletes() {
@@ -2362,10 +2374,24 @@ function updateEstimatorControls() {
     }
 }
 
-function setEstimatorMode(mode) {
+function updateRunPanelActions() {
+    const hasRun = !!myHardwareSelection.run;
+    const inRunMode = estimatorState.mode === 'run';
+    const filterBtn = document.getElementById('my-hw-filter-btn');
+    if (filterBtn) {
+        filterBtn.hidden = !(hasRun && inRunMode);
+        filterBtn.disabled = !hasRun;
+    }
+    const handoff = document.getElementById('hw-run-handoff');
+    if (handoff) handoff.hidden = hasRun || !inRunMode;
+}
+
+function setEstimatorMode(mode, focusFirst = false) {
     estimatorState.mode = mode === 'estimate' ? 'estimate' : 'run';
     const card = document.getElementById('hw-compare-card');
     if (card) card.classList.toggle('estimator-mode', estimatorState.mode === 'estimate');
+    const subtitle = document.getElementById('hw-mode-subtitle');
+    if (subtitle) subtitle.textContent = ESTIMATOR_MODE_COPY[estimatorState.mode];
     card?.querySelectorAll('.hw-mode-toggle .chart-mode-btn').forEach(btn => {
         const active = btn.dataset.mode === estimatorState.mode;
         btn.classList.toggle('active', active);
@@ -2376,6 +2402,15 @@ function setEstimatorMode(mode) {
         const isSummary = panel.id === 'est-summary';
         panel.hidden = !(show && (!isSummary || !!estimatorState.estimate));
     });
+    updateRunPanelActions();
+    if (focusFirst) {
+        setTimeout(() => {
+            const target = estimatorState.mode === 'estimate'
+                ? document.getElementById('est-cpu-input')
+                : document.getElementById('my-run-input');
+            target?.focus();
+        }, 60);
+    }
     if (estimatorState.mode === 'estimate') {
         setTimeout(() => {
             chartInstances.estTierChart?.resize();
