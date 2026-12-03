@@ -444,6 +444,7 @@ document.addEventListener('DOMContentLoaded', () => {
     setupHardwareListeners();
     setupModelSelectorListeners();
     setupCompareListeners();
+    initEstimator();
     initSkeletonLoading();
     initScrollObservers();
     initBackToTop();
@@ -1324,6 +1325,7 @@ function processGvizData(jsonResponse) {
         throw new Error("No benchmark records found in Google Sheets");
     }
     
+    buildEstimatorIndex();
     populateFilters();
     handleFilterChange(false);
     renderOverviewStats();
@@ -1614,6 +1616,7 @@ function processCSVData(csvText) {
     }).filter(row => row !== null && (row.mainScore !== null || row.cpuSingle !== null || row.cpuMulti !== null || row.gpuScore !== null)).map(fillMissingPower);
     
     // Set up unique Dropdown Filter options
+    buildEstimatorIndex();
     populateFilters();
     
     // Initial Filter & Sort (respects URL filters and default grouping)
@@ -1833,12 +1836,17 @@ function setupSearchableDropdown({ inputId, dropdownId, clearId, getMatches, onS
     const clearBtn = document.getElementById(clearId);
     if (!input || !dropdown) return;
 
+    const setExpanded = (open) => {
+        if (input.hasAttribute('role')) input.setAttribute('aria-expanded', open ? 'true' : 'false');
+    };
+
     const renderList = () => {
         const q = input.value.trim().toLowerCase();
         const matches = getMatches(q).slice(0, 40);
         if (clearBtn) clearBtn.hidden = input.value.length === 0;
         if (!matches.length) {
             dropdown.hidden = true;
+            setExpanded(false);
             return;
         }
         dropdown.innerHTML = '';
@@ -1846,17 +1854,21 @@ function setupSearchableDropdown({ inputId, dropdownId, clearId, getMatches, onS
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.className = 'hw-dropdown-item';
+            btn.setAttribute('role', 'option');
             btn.innerHTML = `<span>${escapeFilterHtml(item.label)}</span>${item.sub ? `<span class="hw-dropdown-sub">${escapeFilterHtml(item.sub)}</span>` : ''}`;
-            btn.addEventListener('mousedown', (e) => {
-                e.preventDefault();
+            const choose = () => {
                 input.value = item.displayValue || item.label;
                 if (clearBtn) clearBtn.hidden = false;
                 dropdown.hidden = true;
+                setExpanded(false);
                 onSelect(item.value);
-            });
+            };
+            btn.addEventListener('mousedown', (e) => { e.preventDefault(); });
+            btn.addEventListener('click', choose);
             dropdown.appendChild(btn);
         });
         dropdown.hidden = false;
+        setExpanded(true);
     };
 
     input.addEventListener('focus', renderList);
@@ -1864,14 +1876,51 @@ function setupSearchableDropdown({ inputId, dropdownId, clearId, getMatches, onS
         if (!input.value.trim()) onClear();
         renderList();
     });
+    input.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+            dropdown.hidden = true;
+            setExpanded(false);
+            return;
+        }
+        if (e.key === 'ArrowDown' && !dropdown.hidden) {
+            const first = dropdown.querySelector('.hw-dropdown-item');
+            if (first) {
+                e.preventDefault();
+                first.focus();
+            }
+            return;
+        }
+        if (e.key === 'Enter' && !dropdown.hidden) {
+            const first = dropdown.querySelector('.hw-dropdown-item');
+            if (first) {
+                e.preventDefault();
+                first.click();
+            }
+        }
+    });
+    dropdown.addEventListener('keydown', (e) => {
+        if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+        const items = Array.prototype.slice.call(dropdown.querySelectorAll('.hw-dropdown-item'));
+        const idx = items.indexOf(document.activeElement);
+        if (idx === -1) return;
+        e.preventDefault();
+        const next = e.key === 'ArrowDown'
+            ? items[Math.min(items.length - 1, idx + 1)]
+            : items[Math.max(0, idx - 1)];
+        if (next) next.focus();
+    });
     input.addEventListener('blur', () => {
-        setTimeout(() => { dropdown.hidden = true; }, 120);
+        setTimeout(() => {
+            dropdown.hidden = true;
+            setExpanded(false);
+        }, 120);
     });
     if (clearBtn) {
         clearBtn.addEventListener('click', () => {
             input.value = '';
             clearBtn.hidden = true;
             dropdown.hidden = true;
+            setExpanded(false);
             onClear();
             input.focus();
         });
@@ -2008,6 +2057,664 @@ function renderMyHardwareSummary() {
     setMetric('my-hw-cpu1t', cpu1tRes.pct, cpu1tRes.sub);
     setMetric('my-hw-cpumt', cpuMtRes.pct, cpuMtRes.sub);
     setMetric('my-hw-gpu', gpuRes.pct, gpuRes.sub);
+}
+
+// ─── Hardware performance estimator ───
+const ESTIMATOR_MAIN_WEIGHTS = { cpuSingle: 0.35, cpuMulti: 0.15, gpu: 0.5 };
+const ESTIMATOR_REFERENCE_TIERS = [
+    { label: 'High-End Gamer PC', score: 6896 },
+    { label: 'Mid-Range Gamer PC', score: 2352 },
+    { label: 'PlayStation 5 Pro', score: 2000 },
+    { label: 'Entry Gamer PC', score: 1820 },
+    { label: 'Steam Machine', score: 1633 },
+    { label: 'XBOX Series X', score: 1625 },
+    { label: 'PlayStation 5', score: 1412 },
+    { label: 'ROG Ally X', score: 1308 },
+    { label: 'Nintendo Switch 2', score: 670 },
+    { label: 'Steam Deck', score: 606 },
+    { label: 'Raspberry Pi 5', score: 400 }
+];
+const ESTIMATOR_MIN_COMBO_RUNS = 3;
+const ESTIMATOR_MIN_RT_RUNS = 3;
+
+let estimatorIndex = null;
+let estimatorState = { mode: 'run', cpu: null, gpu: null, ram: '', estimate: null };
+
+function estimatorComboKey(cpu, gpu) {
+    return `${cpu}||${gpu}`;
+}
+
+function isIntegratedGpu(gpuName) {
+    const name = String(gpuName || '').trim();
+    if (!name) return false;
+    if (/APU\s*\(/i.test(name)) return true;
+    if (/^(Steam Deck|Steam Deck OLED|Steam Machine|BC-250)$/i.test(name)) return true;
+    if (/^AMD Vega$/i.test(name)) return true;
+    if (/^(?:AMD\s+)?(?:Radeon\s+)?(?:6[6-9]0M|7[0-9]0M|8[0-9]0M|610M|620M|630M|640M|740M|750M)$/i.test(name)) return true;
+    if (/^(?:UHD|HD|Iris|Iris Xe|Iris Plus|Arc)$/i.test(name)) return true;
+    if (/(Mali|Adreno|PowerVR|VideoCore|Immortalis|Maleoon|Apple M\d)/i.test(name)) return true;
+    return false;
+}
+
+function pushEstimatorSample(map, key, sample) {
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(sample);
+}
+
+function buildEstimatorIndex() {
+    const index = {
+        byCombo: new Map(),
+        byCpu: new Map(),
+        byGpu: new Map(),
+        cpuNames: [],
+        gpuNames: [],
+        rams: []
+    };
+    const ramSet = new Set();
+
+    benchmarkData.forEach(row => {
+        if (row.mainScore === null && row.cpuSingle === null && row.cpuMulti === null && row.gpuScore === null) return;
+        const cpu = normalizeCPU(row.cpu);
+        const gpu = normalizeGPU(row.gpu);
+        if (!cpu || cpu === 'Unknown CPU' || !gpu || gpu === 'Unknown GPU') return;
+        const cpuSingle = (typeof row.cpuSingle === 'number' && row.cpuSingle > 0) ? row.cpuSingle : null;
+        const cpuMulti = (typeof row.cpuMulti === 'number' && row.cpuMulti > 0) ? row.cpuMulti : null;
+        const gpuScore = (typeof row.gpuScore === 'number' && row.gpuScore > 0) ? row.gpuScore : null;
+        if (cpuSingle === null || cpuMulti === null || gpuScore === null) return;
+        const gpuRt = (typeof row.gpuRt === 'number' && row.gpuRt > 0) ? row.gpuRt : null;
+        const ram = (row.ram && row.ram !== 'N/D') ? String(row.ram).trim() : '';
+
+        pushEstimatorSample(index.byCombo, estimatorComboKey(cpu, gpu), {
+            cpuSingle, cpuMulti, gpu: gpuScore, rt: gpuRt, ram
+        });
+        pushEstimatorSample(index.byCpu, cpu, { cpuSingle, cpuMulti });
+        pushEstimatorSample(index.byGpu, gpu, { gpu: gpuScore, rt: gpuRt });
+        if (ram) ramSet.add(ram);
+    });
+
+    index.cpuNames = Array.from(index.byCpu.keys()).sort((a, b) => a.localeCompare(b));
+    index.gpuNames = Array.from(index.byGpu.keys()).sort((a, b) => a.localeCompare(b));
+    index.rams = Array.from(ramSet).sort((a, b) => parseGB(a) - parseGB(b));
+
+    estimatorIndex = index;
+    populateEstimatorSelects();
+    refreshEstimatorAfterData();
+}
+
+function estimatorPercentile(sortedValues, p) {
+    const n = sortedValues.length;
+    if (!n) return null;
+    if (n === 1) return sortedValues[0];
+    const pos = (n - 1) * p;
+    const base = Math.floor(pos);
+    const rest = pos - base;
+    const next = sortedValues[base + 1];
+    return next === undefined ? sortedValues[base] : sortedValues[base] + (next - sortedValues[base]) * rest;
+}
+
+function summarizeEstimatorValues(values) {
+    const sorted = values
+        .filter(v => typeof v === 'number' && Number.isFinite(v) && v > 0)
+        .sort((a, b) => a - b);
+    if (!sorted.length) return null;
+    return {
+        n: sorted.length,
+        median: estimatorPercentile(sorted, 0.5),
+        p25: estimatorPercentile(sorted, 0.25),
+        p75: estimatorPercentile(sorted, 0.75)
+    };
+}
+
+function deriveMainScore(cpuSingle, cpuMulti, gpuScore) {
+    const w = ESTIMATOR_MAIN_WEIGHTS;
+    return Math.round(cpuSingle * w.cpuSingle + cpuMulti * w.cpuMulti + gpuScore * w.gpu);
+}
+
+function computeHardwareEstimate(cpu, gpu, ram) {
+    if (!estimatorIndex) {
+        return { blocked: true, message: 'Community data is still loading. Try again in a moment.' };
+    }
+    const cpuSamples = estimatorIndex.byCpu.get(cpu);
+    const gpuSamples = estimatorIndex.byGpu.get(gpu);
+    if (!cpuSamples || !gpuSamples) {
+        const missing = !cpuSamples ? 'CPU' : 'GPU';
+        return {
+            blocked: true,
+            message: `No community runs found for this ${missing} yet. Pick another model from the list.`
+        };
+    }
+
+    const integrated = isIntegratedGpu(gpu);
+    let combo = estimatorIndex.byCombo.get(estimatorComboKey(cpu, gpu)) || null;
+    let ramApplied = false;
+    if (combo && integrated && ram) {
+        const filtered = combo.filter(s => s.ram === ram);
+        if (filtered.length >= ESTIMATOR_MIN_COMBO_RUNS) {
+            combo = filtered;
+            ramApplied = true;
+        }
+    }
+
+    const useCombo = !!combo && combo.length >= ESTIMATOR_MIN_COMBO_RUNS;
+    const c1 = summarizeEstimatorValues((useCombo ? combo : cpuSamples).map(s => s.cpuSingle));
+    const cm = summarizeEstimatorValues((useCombo ? combo : cpuSamples).map(s => s.cpuMulti));
+    const g = summarizeEstimatorValues((useCombo ? combo : gpuSamples).map(s => s.gpu));
+    if (!c1 || !cm || !g) {
+        return { blocked: true, message: 'Not enough usable samples for this hardware yet.' };
+    }
+
+    const rtSource = useCombo ? combo : gpuSamples;
+    const rtValues = rtSource.map(s => s.rt).filter(v => typeof v === 'number' && v > 0);
+    const rt = rtValues.length >= ESTIMATOR_MIN_RT_RUNS ? summarizeEstimatorValues(rtValues) : null;
+
+    const weakest = Math.min(c1.n, cm.n, g.n);
+    const level = weakest >= 10 ? 'high' : (weakest >= 3 ? 'medium' : 'low');
+
+    return {
+        blocked: false,
+        cpu,
+        gpu,
+        integrated,
+        ramApplied,
+        path: useCombo ? 'combo' : 'model',
+        components: { cpu1t: c1, cpuMulti: cm, gpu: g },
+        main: {
+            median: deriveMainScore(c1.median, cm.median, g.median),
+            low: deriveMainScore(c1.p25, cm.p25, g.p25),
+            high: deriveMainScore(c1.p75, cm.p75, g.p75)
+        },
+        confidence: { level, n: weakest },
+        sampleCounts: {
+            cpu: cpuSamples.length,
+            gpu: gpuSamples.length,
+            combo: combo ? combo.length : 0
+        },
+        rt
+    };
+}
+
+function initEstimator() {
+    const card = document.getElementById('hw-compare-card');
+    if (!card) return;
+    card.querySelectorAll('.hw-mode-toggle .chart-mode-btn').forEach(btn => {
+        btn.addEventListener('click', () => setEstimatorMode(btn.dataset.mode));
+    });
+    document.getElementById('est-run-btn')?.addEventListener('click', runEstimator);
+    document.getElementById('est-ram-select')?.addEventListener('change', (e) => {
+        estimatorState.ram = e.target.value;
+        clearEstimatorResult();
+    });
+    ['est-cpu-input', 'est-gpu-input'].forEach(id => {
+        document.getElementById(id)?.addEventListener('input', (e) => {
+            const field = id === 'est-cpu-input' ? 'cpu' : 'gpu';
+            if (estimatorState[field] && e.target.value.trim() !== estimatorState[field]) {
+                estimatorState[field] = null;
+                clearEstimatorResult();
+            }
+            updateEstimatorControls();
+        });
+    });
+    setupEstimatorAutocompletes();
+    updateEstimatorControls();
+}
+
+function setupEstimatorAutocompletes() {
+    const buildMatches = (kind) => (q) => {
+        if (!estimatorIndex) return [];
+        const names = kind === 'cpu' ? estimatorIndex.cpuNames : estimatorIndex.gpuNames;
+        const map = kind === 'cpu' ? estimatorIndex.byCpu : estimatorIndex.byGpu;
+        const needle = (q || '').trim().toLowerCase();
+        const list = needle ? names.filter(name => name.toLowerCase().includes(needle)) : names;
+        return list.map(name => {
+            const samples = map.get(name) || [];
+            const isIgpu = kind === 'gpu' && isIntegratedGpu(name);
+            return {
+                label: name,
+                sub: `${samples.length} ${samples.length === 1 ? 'run' : 'runs'}${isIgpu ? ' · integrated' : ''}`,
+                value: name
+            };
+        });
+    };
+
+    setupSearchableDropdown({
+        inputId: 'est-cpu-input',
+        dropdownId: 'est-cpu-dropdown',
+        clearId: 'est-cpu-clear',
+        getMatches: buildMatches('cpu'),
+        onSelect: (name) => {
+            estimatorState.cpu = name;
+            clearEstimatorResult();
+            updateEstimatorControls();
+        },
+        onClear: () => {
+            estimatorState.cpu = null;
+            clearEstimatorResult();
+            updateEstimatorControls();
+        }
+    });
+
+    setupSearchableDropdown({
+        inputId: 'est-gpu-input',
+        dropdownId: 'est-gpu-dropdown',
+        clearId: 'est-gpu-clear',
+        getMatches: buildMatches('gpu'),
+        onSelect: (name) => {
+            estimatorState.gpu = name;
+            clearEstimatorResult();
+            updateEstimatorControls();
+        },
+        onClear: () => {
+            estimatorState.gpu = null;
+            clearEstimatorResult();
+            updateEstimatorControls();
+        }
+    });
+}
+
+function populateEstimatorSelects() {
+    if (!estimatorIndex) return;
+    const ramSelect = document.getElementById('est-ram-select');
+    if (ramSelect) {
+        const current = ramSelect.value;
+        ramSelect.innerHTML = '<option value="">Any RAM</option>';
+        estimatorIndex.rams.forEach(ram => {
+            const opt = document.createElement('option');
+            opt.value = ram;
+            opt.textContent = ram;
+            ramSelect.appendChild(opt);
+        });
+        const stillValid = Array.prototype.some.call(ramSelect.options, opt => opt.value === current);
+        ramSelect.value = stillValid ? current : '';
+        estimatorState.ram = ramSelect.value;
+    }
+
+    const cpuInput = document.getElementById('est-cpu-input');
+    if (estimatorState.cpu && !estimatorIndex.byCpu.has(estimatorState.cpu)) {
+        estimatorState.cpu = null;
+        if (cpuInput) cpuInput.value = '';
+    }
+    const gpuInput = document.getElementById('est-gpu-input');
+    if (estimatorState.gpu && !estimatorIndex.byGpu.has(estimatorState.gpu)) {
+        estimatorState.gpu = null;
+        if (gpuInput) gpuInput.value = '';
+    }
+    updateEstimatorControls();
+}
+
+function updateEstimatorControls() {
+    const btn = document.getElementById('est-run-btn');
+    const ramSelect = document.getElementById('est-ram-select');
+    const ramHint = document.getElementById('est-ram-hint');
+    const integrated = !!estimatorState.gpu && isIntegratedGpu(estimatorState.gpu);
+
+    if (btn) btn.disabled = !(estimatorState.cpu && estimatorState.gpu);
+    if (ramSelect) {
+        ramSelect.disabled = !integrated;
+        if (!integrated) {
+            ramSelect.value = '';
+            estimatorState.ram = '';
+        }
+    }
+    if (ramHint) {
+        ramHint.textContent = integrated
+            ? 'Shared memory budget for this iGPU'
+            : 'Only affects shared-memory iGPUs';
+    }
+}
+
+function setEstimatorMode(mode) {
+    estimatorState.mode = mode === 'estimate' ? 'estimate' : 'run';
+    const card = document.getElementById('hw-compare-card');
+    if (card) card.classList.toggle('estimator-mode', estimatorState.mode === 'estimate');
+    card?.querySelectorAll('.hw-mode-toggle .chart-mode-btn').forEach(btn => {
+        const active = btn.dataset.mode === estimatorState.mode;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    card?.querySelectorAll('[data-mode-panel]').forEach(panel => {
+        const show = panel.dataset.modePanel === estimatorState.mode;
+        const isSummary = panel.id === 'est-summary';
+        panel.hidden = !(show && (!isSummary || !!estimatorState.estimate));
+    });
+    if (estimatorState.mode === 'estimate') {
+        setTimeout(() => {
+            chartInstances.estTierChart?.resize();
+            chartInstances.estComponentChart?.resize();
+        }, 60);
+    }
+}
+
+function resolveEstimatorModel(kind, text) {
+    if (!estimatorIndex || !text) return null;
+    const value = String(text).trim();
+    if (!value) return null;
+    const map = kind === 'cpu' ? estimatorIndex.byCpu : estimatorIndex.byGpu;
+    if (map.has(value)) return value;
+    const lower = value.toLowerCase();
+    return Array.from(map.keys()).find(name => name.toLowerCase() === lower) || null;
+}
+
+function runEstimator() {
+    const cpu = resolveEstimatorModel('cpu', document.getElementById('est-cpu-input')?.value);
+    const gpu = resolveEstimatorModel('gpu', document.getElementById('est-gpu-input')?.value);
+    if (!cpu || !gpu) {
+        const missing = !cpu && !gpu ? 'CPU and GPU' : (!cpu ? 'CPU' : 'GPU');
+        renderEstimatorBlocked(`Select a known ${missing} from the list — no community runs match the typed value.`);
+        return;
+    }
+    estimatorState.cpu = cpu;
+    estimatorState.gpu = gpu;
+    updateEstimatorControls();
+    const estimate = computeHardwareEstimate(cpu, gpu, estimatorState.ram);
+    renderEstimatorResult(estimate, true);
+}
+
+function renderEstimatorBlocked(message) {
+    const blockedEl = document.getElementById('est-blocked');
+    const summary = document.getElementById('est-summary');
+    if (blockedEl) {
+        blockedEl.hidden = false;
+        blockedEl.textContent = message;
+    }
+    if (summary) summary.hidden = true;
+    estimatorState.estimate = null;
+    destroyEstimatorCharts();
+}
+
+function destroyEstimatorCharts() {
+    ['estTierChart', 'estComponentChart'].forEach(id => {
+        if (chartInstances[id]) {
+            chartInstances[id].destroy();
+            delete chartInstances[id];
+        }
+    });
+}
+
+function clearEstimatorResult() {
+    estimatorState.estimate = null;
+    const summary = document.getElementById('est-summary');
+    if (summary) summary.hidden = true;
+    const blockedEl = document.getElementById('est-blocked');
+    if (blockedEl) blockedEl.hidden = true;
+    destroyEstimatorCharts();
+}
+
+function renderEstimatorResult(estimate, focusResult = false) {
+    if (!estimate || estimate.blocked) {
+        renderEstimatorBlocked(estimate?.message || 'No estimate available for this hardware.');
+        return;
+    }
+    estimatorState.estimate = estimate;
+    const blockedEl = document.getElementById('est-blocked');
+    if (blockedEl) blockedEl.hidden = true;
+
+    const summary = document.getElementById('est-summary');
+    if (summary) {
+        summary.hidden = estimatorState.mode !== 'estimate';
+        if (!summary.hidden && focusResult) {
+            summary.setAttribute('tabindex', '-1');
+            summary.focus({ preventScroll: true });
+        }
+    }
+
+    const setText = (id, value) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = value;
+    };
+    setText('est-main-value', estimate.main.median.toLocaleString());
+    setText('est-main-range', `Range ${estimate.main.low.toLocaleString()} – ${estimate.main.high.toLocaleString()}`);
+    setText('est-tier-label', estimatorTierLabel(estimate.main.median));
+
+    const badge = document.getElementById('est-confidence');
+    if (badge) {
+        badge.hidden = false;
+        badge.textContent = `${estimate.confidence.level} confidence`;
+        badge.classList.remove('is-high', 'is-medium', 'is-low');
+        badge.classList.add(`is-${estimate.confidence.level}`);
+    }
+    const pathNote = estimate.path === 'combo'
+        ? `Exact configuration · ${estimate.sampleCounts.combo} runs`
+        : `Combined model data · CPU ${estimate.sampleCounts.cpu} runs · GPU ${estimate.sampleCounts.gpu} runs`;
+    setText('est-path-note', pathNote);
+
+    setText('est-cpu1t-value', Math.round(estimate.components.cpu1t.median).toLocaleString());
+    setText('est-cpu1t-sub', `${estimate.components.cpu1t.n} runs`);
+    setText('est-cpumt-value', Math.round(estimate.components.cpuMulti.median).toLocaleString());
+    setText('est-cpumt-sub', `${estimate.components.cpuMulti.n} runs`);
+    setText('est-gpu-value', Math.round(estimate.components.gpu.median).toLocaleString());
+    setText('est-gpu-sub', `${estimate.components.gpu.n} runs`);
+
+    const rtRow = document.getElementById('est-rt-row');
+    if (rtRow) {
+        if (estimate.rt) {
+            rtRow.hidden = false;
+            setText('est-rt-value', Math.round(estimate.rt.median).toLocaleString());
+            setText('est-rt-sub', `${estimate.rt.n} runs`);
+        } else {
+            rtRow.hidden = true;
+        }
+    }
+
+    updateEstimatorAccessibleSummary(estimate);
+    requestAnimationFrame(() => renderEstimatorCharts(estimate));
+}
+
+function estimatorTierLabel(score) {
+    const tiers = [...ESTIMATOR_REFERENCE_TIERS].sort((a, b) => b.score - a.score);
+    const below = tiers.find(t => t.score <= score);
+    if (!below) return 'Below Raspberry Pi 5';
+    const above = tiers.find(t => t.score > score);
+    if (!above) return 'Above High-End Gamer PC';
+    return `Above ${below.label}`;
+}
+
+function updateEstimatorAccessibleSummary(estimate) {
+    const el = document.getElementById('est-chart-summary');
+    if (!el) return;
+    const tierText = ` ${estimatorTierLabel(estimate.main.median)}.`;
+    el.textContent =
+        `Estimated Main Score ${estimate.main.median.toLocaleString()}, range ${estimate.main.low.toLocaleString()} to ${estimate.main.high.toLocaleString()}, ` +
+        `${estimate.confidence.level} confidence. CPU single thread ${Math.round(estimate.components.cpu1t.median).toLocaleString()}, ` +
+        `CPU multi thread ${Math.round(estimate.components.cpuMulti.median).toLocaleString()}, ` +
+        `GPU ${Math.round(estimate.components.gpu.median).toLocaleString()}.${tierText}`;
+}
+
+const estimatorValueLabelPlugin = {
+    id: 'estimatorValueLabels',
+    afterDatasetsDraw(chart) {
+        const ctx = chart.ctx;
+        ctx.save();
+        ctx.font = 'bold 10px Inter, sans-serif';
+        ctx.textBaseline = 'middle';
+        ctx.textAlign = 'left';
+        chart.data.datasets.forEach((dataset, datasetIndex) => {
+            const meta = chart.getDatasetMeta(datasetIndex);
+            if (meta.hidden) return;
+            meta.data.forEach((element, index) => {
+                const value = dataset.data[index];
+                if (!value) return;
+                ctx.fillStyle = chart.$estimateIndex === index ? '#fbbf24' : 'rgba(255,255,255,0.8)';
+                ctx.fillText(Number(value).toLocaleString(), element.x + 6, element.y);
+            });
+        });
+        ctx.restore();
+    }
+};
+
+const estimatorRangePlugin = {
+    id: 'estimatorRange',
+    afterDatasetsDraw(chart) {
+        const idx = chart.$estimateIndex;
+        if (idx === undefined || idx === null || idx < 0) return;
+        const meta = chart.getDatasetMeta(0);
+        const el = meta && meta.data[idx];
+        if (!el) return;
+        const xScale = chart.scales.x;
+        const x1 = xScale.getPixelForValue(chart.$rangeLow);
+        const x2 = xScale.getPixelForValue(chart.$rangeHigh);
+        if (!Number.isFinite(x1) || !Number.isFinite(x2)) return;
+        const ctx = chart.ctx;
+        const left = Math.min(x1, x2);
+        const width = Math.max(2, Math.abs(x2 - x1));
+        ctx.save();
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.42)';
+        ctx.fillRect(left, el.y - 3, width, 6);
+        ctx.strokeStyle = 'rgba(125, 211, 252, 0.95)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(left, el.y - 7);
+        ctx.lineTo(left, el.y + 7);
+        ctx.moveTo(left + width, el.y - 7);
+        ctx.lineTo(left + width, el.y + 7);
+        ctx.stroke();
+        ctx.restore();
+    }
+};
+
+function renderEstimatorCharts(estimate) {
+    renderEstimatorTierChart(estimate);
+    renderEstimatorComponentChart(estimate);
+}
+
+function renderEstimatorTierChart(estimate) {
+    const canvas = document.getElementById('estTierChart');
+    if (!canvas) return;
+    if (chartInstances.estTierChart) {
+        chartInstances.estTierChart.destroy();
+        delete chartInstances.estTierChart;
+    }
+    const items = ESTIMATOR_REFERENCE_TIERS.map(t => ({ ...t }));
+    items.push({ label: 'Your estimated build', score: estimate.main.median, isEstimate: true });
+    items.sort((a, b) => b.score - a.score);
+    const estimateIndex = items.findIndex(i => i.isEstimate);
+
+    const colors = items.map(i => i.isEstimate ? 'rgba(56, 189, 248, 0.9)' : 'rgba(148, 163, 184, 0.45)');
+    const borders = items.map(i => i.isEstimate ? '#38bdf8' : 'rgba(148, 163, 184, 0.7)');
+
+    const chart = new Chart(canvas.getContext('2d'), {
+        type: 'bar',
+        data: {
+            labels: items.map(i => i.label),
+            datasets: [{
+                label: 'Main Score',
+                data: items.map(i => i.score),
+                backgroundColor: colors,
+                borderColor: borders,
+                borderWidth: items.map(i => i.isEstimate ? 2 : 1),
+                borderRadius: 5,
+                barPercentage: 0.78,
+                categoryPercentage: 0.82
+            }]
+        },
+        options: {
+            indexAxis: 'y',
+            responsive: true,
+            maintainAspectRatio: false,
+            layout: { padding: { right: 54 } },
+            scales: {
+                x: {
+                    grid: { color: 'rgba(255, 255, 255, 0.05)' },
+                    ticks: { color: '#9ca3af', font: { family: "'Inter', sans-serif", size: 10 }, callback: v => Number(v).toLocaleString() }
+                },
+                y: {
+                    grid: { display: false },
+                    ticks: {
+                        color: '#f3f4f6',
+                        font: { family: "'Outfit', sans-serif", size: 11, weight: 600 },
+                        callback: function (value) {
+                            const label = this.getLabelForValue(value);
+                            return label.length > 26 ? label.slice(0, 25) + '…' : label;
+                        }
+                    }
+                }
+            },
+            plugins: {
+                legend: { display: false },
+                tooltip: {
+                    ...CHART_TOOLTIP_STYLE,
+                    callbacks: {
+                        label: (ctx) => ctx.dataIndex === estimateIndex
+                            ? `Estimated ${ctx.parsed.x.toLocaleString()} (${estimate.main.low.toLocaleString()}–${estimate.main.high.toLocaleString()})`
+                            : `${ctx.parsed.x.toLocaleString()} points`
+                    }
+                }
+            }
+        },
+        plugins: [estimatorRangePlugin, estimatorValueLabelPlugin]
+    });
+    chart.$estimateIndex = estimateIndex;
+    chart.$rangeLow = estimate.main.low;
+    chart.$rangeHigh = estimate.main.high;
+    chart.update('none');
+    chartInstances.estTierChart = chart;
+}
+
+function renderEstimatorComponentChart(estimate) {
+    const canvas = document.getElementById('estComponentChart');
+    if (!canvas) return;
+    if (chartInstances.estComponentChart) {
+        chartInstances.estComponentChart.destroy();
+        delete chartInstances.estComponentChart;
+    }
+    const labels = ['CPU 1T', 'CPU MT', 'GPU Score'];
+    const values = [
+        Math.round(estimate.components.cpu1t.median),
+        Math.round(estimate.components.cpuMulti.median),
+        Math.round(estimate.components.gpu.median)
+    ];
+    const colors = [SCORE_COLORS.cpuSingle.bg, SCORE_COLORS.cpuMulti.bg, SCORE_COLORS.gpu.bg];
+    const borders = [SCORE_COLORS.cpuSingle.border, SCORE_COLORS.cpuMulti.border, SCORE_COLORS.gpu.border];
+
+    chartInstances.estComponentChart = new Chart(canvas.getContext('2d'), {
+        type: 'bar',
+        data: {
+            labels,
+            datasets: [{
+                label: 'Score',
+                data: values,
+                backgroundColor: colors,
+                borderColor: borders,
+                borderWidth: 1.5,
+                borderRadius: 5,
+                barPercentage: 0.7,
+                categoryPercentage: 0.75
+            }]
+        },
+        options: {
+            indexAxis: 'y',
+            responsive: true,
+            maintainAspectRatio: false,
+            layout: { padding: { right: 48 } },
+            scales: {
+                x: {
+                    grid: { color: 'rgba(255, 255, 255, 0.05)' },
+                    ticks: { color: '#9ca3af', font: { family: "'Inter', sans-serif", size: 10 }, callback: v => Number(v).toLocaleString() }
+                },
+                y: {
+                    grid: { display: false },
+                    ticks: { color: '#f3f4f6', font: { family: "'Outfit', sans-serif", size: 11, weight: 600 } }
+                }
+            },
+            plugins: {
+                legend: { display: false },
+                tooltip: { ...CHART_TOOLTIP_STYLE, callbacks: { label: (ctx) => `${ctx.parsed.x.toLocaleString()} points` } }
+            }
+        },
+        plugins: [estimatorValueLabelPlugin]
+    });
+}
+
+function refreshEstimatorAfterData() {
+    if (!estimatorIndex) return;
+    if (estimatorState.estimate && !estimatorState.estimate.blocked) {
+        const { cpu, gpu } = estimatorState.estimate;
+        if (!estimatorIndex.byCpu.has(cpu) || !estimatorIndex.byGpu.has(gpu)) {
+            renderEstimatorBlocked('The selected hardware is no longer present in the refreshed dataset.');
+            return;
+        }
+        const estimate = computeHardwareEstimate(cpu, gpu, estimatorState.ram);
+        renderEstimatorResult(estimate);
+    }
 }
 
 function formatRunTimestampKey(dateStr) {

@@ -110,22 +110,59 @@
                 <div class="hw-compare-left">
                     <div class="hw-compare-header">
                         <h2>Compare Your Hardware</h2>
+                        <div class="hw-mode-toggle" role="group" aria-label="Hardware comparison mode">
+                            <button id="hw-mode-run" type="button" class="chart-mode-btn active" data-mode="run" aria-pressed="true">My run</button>
+                            <button id="hw-mode-estimate" type="button" class="chart-mode-btn" data-mode="estimate" aria-pressed="false">Estimate hardware</button>
+                        </div>
                         <button id="my-hw-filter-btn" type="button" class="btn btn-secondary btn-sm" disabled>
                             <i data-lucide="filter" aria-hidden="true"></i>
                             <span>Filter table to my runs</span>
                         </button>
                     </div>
-                    <div class="hw-compare-selectors">
-                        <div class="hw-autocomplete">
-                            <i data-lucide="user-search" class="filter-icon"></i>
-                            <label class="visually-hidden" for="my-run-input">Find run by username or Client ID</label>
-                            <input type="text" id="my-run-input" autocomplete="off" placeholder="Search by username or Client ID (e.g. benjamimgois)..." aria-label="Find run by username or Client ID">
-                            <button type="button" id="my-run-clear" class="hw-clear-btn" aria-label="Clear user or ID" hidden><i data-lucide="x"></i></button>
-                            <div id="my-run-dropdown" class="hw-dropdown-list" role="listbox" hidden></div>
+                    <div class="hw-mode-panel" data-mode-panel="run">
+                        <div class="hw-compare-selectors">
+                            <div class="hw-autocomplete">
+                                <i data-lucide="user-search" class="filter-icon"></i>
+                                <label class="visually-hidden" for="my-run-input">Find run by username or Client ID</label>
+                                <input type="text" id="my-run-input" autocomplete="off" placeholder="Search by username or Client ID (e.g. benjamimgois)..." aria-label="Find run by username or Client ID">
+                                <button type="button" id="my-run-clear" class="hw-clear-btn" aria-label="Clear user or ID" hidden><i data-lucide="x"></i></button>
+                                <div id="my-run-dropdown" class="hw-dropdown-list" role="listbox" hidden></div>
+                            </div>
                         </div>
                     </div>
+                    <div class="hw-mode-panel" data-mode-panel="estimate" hidden>
+                        <div class="hw-estimator-form">
+                            <div class="hw-autocomplete">
+                                <i data-lucide="cpu" class="filter-icon"></i>
+                                <label class="visually-hidden" for="est-cpu-input">CPU model</label>
+                                <input type="text" id="est-cpu-input" autocomplete="off" placeholder="CPU model (e.g. Ryzen 7 9800X3D)" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="est-cpu-dropdown" aria-label="Select CPU model">
+                                <button type="button" id="est-cpu-clear" class="hw-clear-btn" aria-label="Clear CPU selection" hidden><i data-lucide="x"></i></button>
+                                <div id="est-cpu-dropdown" class="hw-dropdown-list" role="listbox" hidden></div>
+                            </div>
+                            <div class="hw-autocomplete">
+                                <i data-lucide="microchip" class="filter-icon"></i>
+                                <label class="visually-hidden" for="est-gpu-input">GPU model</label>
+                                <input type="text" id="est-gpu-input" autocomplete="off" placeholder="GPU model (e.g. RX 9070 XT)" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="est-gpu-dropdown" aria-label="Select GPU model">
+                                <button type="button" id="est-gpu-clear" class="hw-clear-btn" aria-label="Clear GPU selection" hidden><i data-lucide="x"></i></button>
+                                <div id="est-gpu-dropdown" class="hw-dropdown-list" role="listbox" hidden></div>
+                            </div>
+                            <div class="hw-estimator-ram">
+                                <label for="est-ram-select">RAM</label>
+                                <select id="est-ram-select" disabled aria-describedby="est-ram-hint">
+                                    <option value="">Any RAM</option>
+                                </select>
+                                <span id="est-ram-hint" class="hw-estimator-hint">Only affects shared-memory iGPUs</span>
+                            </div>
+                            <button id="est-run-btn" type="button" class="btn btn-primary hw-estimator-run" disabled>
+                                <i data-lucide="sparkles" aria-hidden="true"></i>
+                                <span>Estimate</span>
+                            </button>
+                        </div>
+                        <p class="hw-estimator-note">Based on all community runs. Variation from overclock, TDP, drivers and kernel is expected.</p>
+                        <p id="est-blocked" class="hw-estimator-blocked" role="status" hidden></p>
+                    </div>
                 </div>
-                <div id="my-hw-summary" class="hw-compare-summary">
+                <div id="my-hw-summary" class="hw-compare-summary hw-mode-panel" data-mode-panel="run">
                     <div class="hw-percentile-item">
                         <span class="hw-pct-label">Main Score</span>
                         <strong id="my-hw-main-pct" class="hw-pct-value">—</strong>
@@ -145,6 +182,58 @@
                         <span class="hw-pct-label">GPU Score</span>
                         <strong id="my-hw-gpu-pct" class="hw-pct-value">—</strong>
                         <span id="my-hw-gpu-sub" class="hw-pct-sub">—</span>
+                    </div>
+                </div>
+                <div id="est-summary" class="hw-estimator-summary hw-mode-panel" data-mode-panel="estimate" hidden>
+                    <div class="hw-estimator-result" aria-live="polite">
+                        <div class="hw-estimator-headline">
+                            <span class="hw-pct-label">Estimated Main Score</span>
+                            <strong id="est-main-value" class="hw-estimator-main">—</strong>
+                            <span id="est-main-range" class="hw-estimator-range">Select a CPU and GPU to estimate</span>
+                            <span id="est-tier-label" class="hw-estimator-tier"></span>
+                        </div>
+                        <div class="hw-estimator-confidence">
+                            <span id="est-confidence" class="hw-confidence-badge" hidden>—</span>
+                            <span id="est-path-note" class="hw-estimator-path"></span>
+                        </div>
+                        <div class="hw-estimator-components">
+                            <div class="hw-estimator-component">
+                                <span class="hw-pct-label">CPU 1T</span>
+                                <strong id="est-cpu1t-value" class="hw-estimator-comp-value">—</strong>
+                                <span id="est-cpu1t-sub" class="hw-pct-sub">—</span>
+                            </div>
+                            <div class="hw-estimator-component">
+                                <span class="hw-pct-label">CPU MT</span>
+                                <strong id="est-cpumt-value" class="hw-estimator-comp-value">—</strong>
+                                <span id="est-cpumt-sub" class="hw-pct-sub">—</span>
+                            </div>
+                            <div class="hw-estimator-component">
+                                <span class="hw-pct-label">GPU Score</span>
+                                <strong id="est-gpu-value" class="hw-estimator-comp-value">—</strong>
+                                <span id="est-gpu-sub" class="hw-pct-sub">—</span>
+                            </div>
+                            <div id="est-rt-row" class="hw-estimator-component" hidden>
+                                <span class="hw-pct-label">GPU RT</span>
+                                <strong id="est-rt-value" class="hw-estimator-comp-value">—</strong>
+                                <span id="est-rt-sub" class="hw-pct-sub">—</span>
+                            </div>
+                        </div>
+                        <p class="hw-estimator-scope">Using all community runs, independent of leaderboard filters.</p>
+                    </div>
+                    <div class="hw-estimator-charts">
+                        <div class="hw-estimator-chart">
+                            <div class="hw-estimator-chart-head"><h3>Vs reference systems</h3></div>
+                            <div class="hw-estimator-chart-body">
+                                <canvas id="estTierChart" role="img" aria-label="Estimated Main Score compared with reference systems"></canvas>
+                            </div>
+                        </div>
+                        <div class="hw-estimator-chart hw-estimator-chart--compact">
+                            <div class="hw-estimator-chart-head"><h3>Component breakdown</h3></div>
+                            <div class="hw-estimator-chart-body">
+                                <canvas id="estComponentChart" role="img" aria-label="Estimated component scores"></canvas>
+                            </div>
+                        </div>
+                        <p id="est-chart-summary" class="visually-hidden"></p>
                     </div>
                 </div>
             </section>
